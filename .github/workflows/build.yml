@@ -35,7 +35,8 @@ jobs:
       - name: Install Blood
         run: |
           version=$(awk -F'"' '/^[[:space:]]*toolchain:/ {print $2}' package.blood)
-          curl -fsSLO "https://github.com/anomalyco/blood/raw/v$version/tools/install/install.sh"
+          curl -fsSL --retry 3 -o install.sh "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3  install.sh" | shasum -a 256 -c -
           sh install.sh --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
@@ -65,7 +66,11 @@ jobs:
       - name: Install Blood
         run: |
           $version = (Select-String -Path package.blood -Pattern 'toolchain: "([^"]+)"').Matches.Groups[1].Value
-          curl.exe -fsSLo install.ps1 "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1"
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o install.ps1 "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1"
+          if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -ne 'd9d321a1b85fa34f6dd2ba8ebcf2ab4229d657381c043e84cebd7d6b281574df') {
+            throw 'Blood installer checksum mismatch'
+          }
           pwsh -File .\install.ps1 -Version $version -InstallRoot "$env:RUNNER_TEMP\Blood" -NoPathUpdate
           "$env:RUNNER_TEMP\Blood\bin" >> $env:GITHUB_PATH
       - run: blood pkg fetch

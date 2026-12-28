@@ -64,8 +64,12 @@ priv fn run_command(raw_args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.F
         if tool.output_path() is .None && tool is .TrackInspect(_) { fail problem("add `-o track.jpg` to say where the verification sheet goes") }
         if tool.output_path() is .None && tool is .ShotPreview(_) { fail problem("add `-o preview.jpg` (stills) or `-o preview.mp4` (proxy video)") }
         if tool.output_path() is .None && tool is .ClipFrames(_) { fail problem("add `-o frames/` to say where the native-resolution frame images go") }
+        let last_progress = 0u64
         tool.run({ done, total =>
-            if shows_progress { let _ = try std.sys.Stdio.write_err_bytes("\r$done of $total frames") }
+            if shows_progress && done != last_progress {
+                let _ = try std.sys.Stdio.write_err_bytes("\r$done of $total frames")
+                last_progress = done
+            }
             true
         })?
     }

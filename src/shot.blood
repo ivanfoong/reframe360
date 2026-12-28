@@ -228,100 +228,106 @@ pub fn Shot.render_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64
             fail e
         },
     }
-    let stitcher = Stitcher.new(shot.clip.lenses_with_profile(lens_px, shot.lens_profile))
-    let settle_frames = SEAM_SETTLE_SECONDS * shot.clip.frame_rate.per_second()
-    let light = Light.dark(width, height)
-    let rgb_out = blank_picture(width, height)
-    let rgb_a = blank_picture(width, height)
-    let rgb_b = blank_picture(width, height)
-    // Cache the two most recent decoded source frames (`cached_a`, `cached_b`) so consecutive slow-mo frames
-    // sharing `(frame_a, frame_b)` NEVER re-read or re-decode the same 8K source frame!
-    let buf_cur = std.bytes.Bytes.new()
-    let cur_num: i64 = -1
-    let buf_next = std.bytes.Bytes.new()
-    let next_num: i64 = -1
+    let total_frames = plans.len()
+    let run_result: Result<(), Problem> = if slow_count == 0 {
+        let pictures: Vec<Vec<Exposure>> = []
+        for plan in move plans {
+            if plan is .Normal { exposures } { pictures.push(move exposures) }
+        }
+        let light = std.sync.Mutex.new(Light.dark(width, height))
+        let drawn = try shot.draw_all(pictures, light, blank_picture(width, height), lens_px, mut reader, mut writer, report)
+        let _ = std.sync.Mutex.into_inner(move light)
+        drawn
+    } else {
+        let stitcher = Stitcher.new(shot.clip.lenses_with_profile(lens_px, shot.lens_profile))
+        let settle_frames = SEAM_SETTLE_SECONDS * shot.clip.frame_rate.per_second()
+        let light = Light.dark(width, height)
+        let rgb_out = blank_picture(width, height)
+        let rgb_a = blank_picture(width, height)
+        let rgb_b = blank_picture(width, height)
+        // Cache the two most recent decoded source frames (`cached_a`, `cached_b`) so consecutive slow-mo frames
+        // sharing `(frame_a, frame_b)` NEVER re-read or re-decode the same 8K source frame!
+        let buf_cur = std.bytes.Bytes.new()
+        let cur_num: i64 = -1
+        let buf_next = std.bytes.Bytes.new()
+        let next_num: i64 = -1
 
-    let run_result = try {
-        let vfi_opt: Option<VfiClient> = if slow_count > 0 && vfi_path is .Some(vp) { .Some(VfiClient.open(vp, width, height)?) } else { .None }
-        let loop_res = try {
-            for idx in 0..plans.len() {
-                match plans[idx] {
-                    .Normal { exposures } => {
-                        for ex in exposures {
-                            let f = ex.frame
-                            if f.to_i64() != cur_num {
-                                if f.to_i64() == next_num {
+        try {
+            let vfi_opt: Option<VfiClient> = if slow_count > 0 && vfi_path is .Some(vp) { .Some(VfiClient.open(vp, width, height)?) } else { .None }
+            let loop_res = try {
+                for idx in 0..plans.len() {
+                    match plans[idx] {
+                        .Normal { exposures } => {
+                            for ex in exposures {
+                                let f = ex.frame
+                                if f.to_i64() != cur_num {
+                                    if f.to_i64() == next_num {
+                                        std.mem.swap(mut buf_cur, mut buf_next)
+                                        cur_num = next_num
+                                        next_num = -1
+                                    } else {
+                                        reader.read(f, mut buf_cur)?
+                                        cur_num = f.to_i64()
+                                    }
+                                    stitcher.match_lenses(LensPictures { bytes: buf_cur.view_of(), lens_px }, settle_frames)
+                                }
+                                let recorded = LensPictures { bytes: buf_cur.view_of(), lens_px }
+                                stitcher.expose(recorded, ex.views, shot.clip.pose(shot.track, f), shot.grade, 1, mut light)
+                            }
+                            light.develop(mut rgb_out.slice_mut(0, rgb_out.len()))
+                            writer.add(rgb_out.view_of(), idx, report)?
+                        },
+                        .SlowMo { frame_a, frame_b, phase, views } => {
+                            // Ensure `buf_cur` holds `frame_a` and `buf_next` holds `frame_b`.
+                            if cur_num != frame_a.to_i64() {
+                                if next_num == frame_a.to_i64() {
                                     std.mem.swap(mut buf_cur, mut buf_next)
                                     cur_num = next_num
                                     next_num = -1
                                 } else {
-                                    reader.read(f, mut buf_cur)?
-                                    cur_num = f.to_i64()
+                                    reader.read(frame_a, mut buf_cur)?
+                                    cur_num = frame_a.to_i64()
                                 }
                                 stitcher.match_lenses(LensPictures { bytes: buf_cur.view_of(), lens_px }, settle_frames)
                             }
-                            let recorded = LensPictures { bytes: buf_cur.view_of(), lens_px }
-                            stitcher.expose(recorded, ex.views, shot.clip.pose(shot.track, f), shot.grade, 1, mut light)
-                        }
-                        light.develop(mut rgb_out.slice_mut(0, rgb_out.len()))
-                        writer.add(rgb_out.view_of(), idx, report)?
-                    },
-                    .SlowMo { frame_a, frame_b, phase, views } => {
-                        // Ensure `buf_cur` holds `frame_a` and `buf_next` holds `frame_b`.
-                        if cur_num != frame_a.to_i64() {
-                            if next_num == frame_a.to_i64() {
-                                std.mem.swap(mut buf_cur, mut buf_next)
-                                cur_num = next_num
-                                next_num = -1
-                            } else {
-                                reader.read(frame_a, mut buf_cur)?
-                                cur_num = frame_a.to_i64()
+                            if next_num != frame_b.to_i64() {
+                                reader.read(frame_b, mut buf_next)?
+                                next_num = frame_b.to_i64()
                             }
-                            stitcher.match_lenses(LensPictures { bytes: buf_cur.view_of(), lens_px }, settle_frames)
-                        }
-                        if next_num != frame_b.to_i64() {
-                            reader.read(frame_b, mut buf_next)?
-                            next_num = frame_b.to_i64()
-                        }
-                        // Render frame_a with adaptive virtual shutter views
-                        let rec_a = LensPictures { bytes: buf_cur.view_of(), lens_px }
-                        stitcher.expose(rec_a, views, shot.clip.pose(shot.track, frame_a), shot.grade, 1, mut light)
-                        light.develop(mut rgb_a.slice_mut(0, rgb_a.len()))
-                        // Render frame_b with the exact same virtual shutter views
-                        let rec_b = LensPictures { bytes: buf_next.view_of(), lens_px }
-                        stitcher.expose(rec_b, views, shot.clip.pose(shot.track, frame_b), shot.grade, 1, mut light)
-                        light.develop(mut rgb_b.slice_mut(0, rgb_b.len()))
-                        match move vfi_opt {
-                            .Some(client) => {
-                                let res = try client.interpolate(phase, rgb_a.view_of(), rgb_b.view_of(), mut rgb_out)
-                                vfi_opt = .Some(move client)
-                                res?
-                                writer.add(rgb_out.view_of(), idx, report)?
-                            },
-                            .None => {
-                                vfi_opt = .None
-                                writer.add(rgb_a.view_of(), idx, report)?
-                            },
-                        }
-                    },
+                            // Render frame_a with adaptive virtual shutter views
+                            let rec_a = LensPictures { bytes: buf_cur.view_of(), lens_px }
+                            stitcher.expose(rec_a, views, shot.clip.pose(shot.track, frame_a), shot.grade, 1, mut light)
+                            light.develop(mut rgb_a.slice_mut(0, rgb_a.len()))
+                            // Render frame_b with the exact same virtual shutter views
+                            let rec_b = LensPictures { bytes: buf_next.view_of(), lens_px }
+                            stitcher.expose(rec_b, views, shot.clip.pose(shot.track, frame_b), shot.grade, 1, mut light)
+                            light.develop(mut rgb_b.slice_mut(0, rgb_b.len()))
+                            match move vfi_opt {
+                                .Some(client) => {
+                                    let res = try client.interpolate(phase, rgb_a.view_of(), rgb_b.view_of(), mut rgb_out)
+                                    vfi_opt = .Some(move client)
+                                    res?
+                                    writer.add(rgb_out.view_of(), idx, report)?
+                                },
+                                .None => {
+                                    vfi_opt = .None
+                                    writer.add(rgb_a.view_of(), idx, report)?
+                                },
+                            }
+                        },
+                    }
+                    if !report(idx + 1) { fail render_stopped() }
                 }
-                if !report(idx + 1) { fail render_stopped() }
             }
+            match move vfi_opt {
+                .Some(client) => VfiClient.close(move client),
+                .None => (),
+            }
+            loop_res?
         }
-        match move vfi_opt {
-            .Some(client) => VfiClient.close(move client),
-            .None => (),
-        }
-        loop_res?
     }
     FrameReader.close(move reader)
-    match run_result {
-        .Err(e) => {
-            if VideoWriter.discard(move writer) is .Some(reason) { fail problem("cannot write $output: $reason") }
-            fail e
-        },
-        .Ok(_) => VideoWriter.finish(move writer, plans.len(), report)?,
-    }
+    complete_video(move writer, move run_result, output, total_frames, report)?
     (slow_count, vfi_warning)
 }
 
@@ -337,12 +343,17 @@ pub fn Shot.render(shot: Shot, path: CameraPath, shutter_angle: f64, sound: Soun
     let count = shot.length(path)
     let pictures = [shot.exposures(path, i, shutter_angle, width, height) for i in 0..count]
     let writer = VideoWriter.create(output, width, height, labels, shot.clip, path, sound is .Clip && path.keeps_time(), count)?
-    match try shot.read_and_draw(pictures, shot.clip.decode_size(finest(pictures)), width, height, mut writer, report) {
+    let result = try shot.read_and_draw(pictures, shot.clip.decode_size(finest(pictures)), width, height, mut writer, report)
+    complete_video(move writer, move result, output, count, report)?
+}
+
+priv fn complete_video(move writer: VideoWriter, move result: Result<(), Problem>, output: str, done: u64, report: u64 -> bool) needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    match result {
         .Err(e) => {
             if VideoWriter.discard(move writer) is .Some(reason) { fail problem("cannot write $output: $reason") }
             fail e
         },
-        .Ok(_) => VideoWriter.finish(move writer, count, report)?,
+        .Ok(_) => VideoWriter.finish(move writer, done, report)?,
     }
 }
 
@@ -368,43 +379,47 @@ priv fn Shot.read_and_draw(shot: Shot, pictures: [Vec<Exposure>], lens_px: u64, 
     drawn?
 }
 
-/// While one exposure is drawn, the picture before it is written and the next frame is read.
+/// Keep the current decoded frame through a freeze and at the end of the shot.
+pub fn next_source_frame(pictures: [Vec<Exposure>], done: u64, part: u64) -> u64 {
+    if part + 1 < pictures[done].len() { return pictures[done][part + 1].frame }
+    if done + 1 < pictures.len() { return pictures[done + 1][0].frame }
+    pictures[done][part].frame
+}
+
+/// While one exposure is drawn, the next distinct source frame is prefetched.
+/// Finished pictures are written synchronously so cancellation and backpressure stay direct.
 priv fn Shot.draw_all(shot: Shot, pictures: [Vec<Exposure>], light: std.sync.Mutex<Light>, move finished: std.bytes.Bytes, lens_px: u64, mut reader: FrameReader, mut writer: VideoWriter, report: u64 -> bool) needs { std.tasks.Tasks, std.sys.Process } fails { Problem } {
+    if pictures.is_empty() { return }
     let stitcher = Stitcher.new(shot.clip.lenses_with_profile(lens_px, shot.lens_profile))
     let settle_frames = SEAM_SETTLE_SECONDS * shot.clip.frame_rate.per_second()
     let frame = std.bytes.Bytes.new()
     let next_frame = std.bytes.Bytes.new()
     let is_new_frame = true
-    let is_finished = false
     let done: u64 = 0
     let part: u64 = 0
     reader.read(pictures[0][0].frame, mut frame)?
     while done < pictures.len() {
         let exposure = pictures[done][part]
         let is_last_part = part + 1 == pictures[done].len()
-        let next = if !is_last_part { pictures[done][part + 1].frame } else if done + 1 < pictures.len() { pictures[done + 1][0].frame } else { exposure.frame }
+        let next = next_source_frame(pictures, done, part)
         if is_new_frame { stitcher.match_lenses(LensPictures { bytes: frame.view_of(), lens_px }, settle_frames) }
         scope {
             let drawing = fork { shot.draw(stitcher, LensPictures { bytes: frame.view_of(), lens_px }, exposure, light) }
-            let written: Result<(), Problem> = if is_finished { try writer.add(finished.view_of(), done, report) } else { .Ok(()) }
             let read: Result<(), Problem> = if next != exposure.frame { try reader.read(next, mut next_frame) } else { .Ok(()) }
             std.tasks.Task.join_ok(move drawing)
-            written?
             read?
         }
         is_new_frame = next != exposure.frame
         if is_new_frame { std.mem.swap(mut frame, mut next_frame) }
-        is_finished = is_last_part
         part += 1
-        if is_finished {
+        if is_last_part {
             develop(light, mut finished)
+            writer.add(finished.view_of(), done, report)?
             done += 1
             part = 0
+            if !report(done) { fail render_stopped() }
         }
-        if !report(done) { fail render_stopped() }
     }
-    writer.add(finished.view_of(), done, report)?
-    if !report(done) { fail render_stopped() }
 }
 
 priv fn Shot.draw(shot: Shot, stitcher: Stitcher, recorded: LensPictures, exposure: Exposure, light: std.sync.Mutex<Light>) needs { std.tasks.Tasks } {

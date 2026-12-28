@@ -43,8 +43,9 @@ priv fn last_line(text: str) -> str {
 /// Share the CPUs with stitching and encoding. Proxies and batches of stills can
 /// already have several FFmpeg processes running at once.
 pub fn decode_filter_threads(track_per_lens: bool, frames: u64, scanning: bool, cpus: u64) -> u64 {
-    if !track_per_lens || frames < 2 || scanning { return 1 }
-    std.num.min(6, std.num.max(1, cpus / 2))
+    // On four logical CPUs a second filter thread competes with stitching and encoding.
+    if !track_per_lens || frames < 2 || scanning || cpus <= 4 { return 1 }
+    std.num.min(6, cpus / 2)
 }
 
 /// The command that prints some frames, in order, each as the bytes of a `LensPictures`. Seeking to half a frame before the

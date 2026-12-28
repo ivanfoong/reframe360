@@ -264,7 +264,7 @@ pub fn Shot.render_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64
                             stitcher.expose(recorded, ex.views, shot.clip.pose(shot.track, f), shot.grade, 1, mut light)
                         }
                         light.develop(mut rgb_out.slice_mut(0, rgb_out.len()))
-                        writer.add(rgb_out.view_of())?
+                        writer.add(rgb_out.view_of(), idx, report)?
                     },
                     .SlowMo { frame_a, frame_b, phase, views } => {
                         // Ensure `buf_cur` holds `frame_a` and `buf_next` holds `frame_b`.
@@ -296,11 +296,11 @@ pub fn Shot.render_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64
                                 let res = try client.interpolate(phase, rgb_a.view_of(), rgb_b.view_of(), mut rgb_out)
                                 vfi_opt = .Some(move client)
                                 res?
-                                writer.add(rgb_out.view_of())?
+                                writer.add(rgb_out.view_of(), idx, report)?
                             },
                             .None => {
                                 vfi_opt = .None
-                                writer.add(rgb_a.view_of())?
+                                writer.add(rgb_a.view_of(), idx, report)?
                             },
                         }
                     },
@@ -320,7 +320,7 @@ pub fn Shot.render_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64
             if VideoWriter.discard(move writer) is .Some(reason) { fail problem("cannot write $output: $reason") }
             fail e
         },
-        .Ok(_) => VideoWriter.finish(move writer, { => report(plans.len()) })?,
+        .Ok(_) => VideoWriter.finish(move writer, plans.len(), report)?,
     }
     (slow_count, vfi_warning)
 }
@@ -342,7 +342,7 @@ pub fn Shot.render(shot: Shot, path: CameraPath, shutter_angle: f64, sound: Soun
             if VideoWriter.discard(move writer) is .Some(reason) { fail problem("cannot write $output: $reason") }
             fail e
         },
-        .Ok(_) => VideoWriter.finish(move writer, { => report(count) })?,
+        .Ok(_) => VideoWriter.finish(move writer, count, report)?,
     }
 }
 
@@ -386,7 +386,7 @@ priv fn Shot.draw_all(shot: Shot, pictures: [Vec<Exposure>], light: std.sync.Mut
         if is_new_frame { stitcher.match_lenses(LensPictures { bytes: frame.view_of(), lens_px }, settle_frames) }
         scope {
             let drawing = fork { shot.draw(stitcher, LensPictures { bytes: frame.view_of(), lens_px }, exposure, light) }
-            let written: Result<(), Problem> = if is_finished { try writer.add(finished.view_of()) } else { .Ok(()) }
+            let written: Result<(), Problem> = if is_finished { try writer.add(finished.view_of(), done, report) } else { .Ok(()) }
             let read: Result<(), Problem> = if next != exposure.frame { try reader.read(next, mut next_frame) } else { .Ok(()) }
             std.tasks.Task.join_ok(move drawing)
             written?
@@ -403,7 +403,7 @@ priv fn Shot.draw_all(shot: Shot, pictures: [Vec<Exposure>], light: std.sync.Mut
         }
         if !report(done) { fail render_stopped() }
     }
-    writer.add(finished.view_of())?
+    writer.add(finished.view_of(), done, report)?
     if !report(done) { fail render_stopped() }
 }
 

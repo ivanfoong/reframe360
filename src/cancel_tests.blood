@@ -35,3 +35,19 @@ test "progress notifications skip zero and suppress duplicate polls at the same 
     assert should_report_progress(.None, 1, 1)
     assert !should_report_progress(.Some(1), 1, 1)
 }
+
+test "a stalled export verification read stops promptly when cancelled" {
+    provide { std.sys.SystemProcess } {
+        let args: Vec<str> = if std.os.target() is .Windows {
+            ["cmd.exe", "/C", "ping -n 6 127.0.0.1 >nul"]
+        } else {
+            ["sh", "-c", "sleep 5"]
+        }
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+        let child = std.sys.spawn_stdout_raw(raw_command(args), options)?
+        let buf = std.bytes.Bytes.new()
+        let outcome = try read_scan_chunk(mut child, mut buf, 50_000_000, 10, 10, { _, _ => false })
+        std.sys.ReadPipeChild.abort(move child)
+        assert outcome is .Err(e) && e.message.contains("stopped")
+    }
+}

@@ -771,7 +771,7 @@ pub fn clip_export(asked: ClipExport, report: (u64, u64) -> bool) -> Reply needs
             allowed_repeats.push(is_freeze || is_vfi_fallback)
         }
     }
-    let verify_res = try verify_exported_clip(staged_path, n, resolved.spec.width, resolved.spec.height, out_fps, expect_audio, expected_trc, allowed_repeats)
+    let verify_res = try verify_exported_clip(staged_path, n, resolved.spec.width, resolved.spec.height, out_fps, expect_audio, expected_trc, allowed_repeats, report)
     let verification = match verify_res {
         .Ok(v) => {
             publish_file(staged_path, asked.output_path, { => report(n, n) })?

@@ -411,16 +411,21 @@ pub fn VideoWriter.add(mut writer: VideoWriter, rgb48: [u8]) needs { std.sys.Pro
     }
 }
 
-pub fn VideoWriter.finish(move writer: VideoWriter) needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+pub fn render_stopped() -> Problem { problem("the render was stopped, because nobody is waiting for it any more") }
+
+pub fn VideoWriter.finish(move writer: VideoWriter, still_waiting: () -> bool) needs { std.sys.Process, std.sys.Fs } fails { Problem } {
     let VideoWriter { ffmpeg, unfinished, finished, has_stopped: _ } = move writer
     let done = std.sys.PipeChild.close(move ffmpeg) catch {
-        std.sys.IoError { kind, .. } => fail problem("ffmpeg did not finish: $kind"),
+        std.sys.IoError { kind, .. } => {
+            let _ = try std.sys.Fs.remove(unfinished)
+            fail problem("ffmpeg did not finish: $kind")
+        },
     }
     if !(done.status is .Code(0)) {
         let _ = try std.sys.Fs.remove(unfinished)
         fail problem("ffmpeg could not write $finished: ${last_line(done.stderr)}")
     }
-    put_in_place(unfinished, finished)?
+    publish_file(unfinished, finished, still_waiting)?
 }
 
 pub fn make_folder_for(path: str) needs { std.sys.Fs } fails { Problem } {
@@ -429,9 +434,20 @@ pub fn make_folder_for(path: str) needs { std.sys.Fs } fails { Problem } {
     std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { kind, .. } => fail problem("cannot create the folder $folder: $kind") }
 }
 
-pub fn put_in_place(unfinished: str, finished: str) needs { std.sys.Fs } fails { Problem } {
-    std.sys.Fs.rename(unfinished, finished) catch {
-        std.sys.IoError { kind, .. } => fail problem("cannot put the finished video at $finished: $kind"),
+/// Atomically moves `unfinished` into `finished` only if the caller is still waiting.
+/// Removes `unfinished` and fails if cancelled or if the rename fails.
+pub fn publish_file(unfinished: str, finished: str, still_waiting: () -> bool) needs { std.sys.Fs } fails { Problem } {
+    if !still_waiting() {
+        if unfinished != finished { let _ = try std.sys.Fs.remove(unfinished) }
+        fail render_stopped()
+    }
+    if unfinished != finished {
+        std.sys.Fs.rename(unfinished, finished) catch {
+            std.sys.IoError { kind, .. } => {
+                let _ = try std.sys.Fs.remove(unfinished)
+                fail problem("cannot put the finished video at $finished: $kind")
+            },
+        }
     }
 }
 

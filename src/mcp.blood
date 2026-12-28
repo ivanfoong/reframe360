@@ -121,8 +121,12 @@ priv fn call_tool(id: jsonrpc.Id, call: ToolCall, mut received: std.bytes.Bytes)
     let answered = try {
         let tool = Tool.called(call.name, call.arguments)?
         reject_mcp_stdin(tool)?
+        let last_progress: Option<u64> = .None
         tool.run({ done, total =>
-            report_progress(call.meta.progress_token, done, total)
+            if should_report_progress(last_progress, done, total) {
+                report_progress(call.meta.progress_token, done, total)
+                last_progress = .Some(done)
+            }
             is_awaited(id, mut received)
         })?
     }
@@ -184,8 +188,14 @@ priv fn input_ready() -> Option<bool> needs { std.os.Libc, WinInput } {
     }
 }
 
+/// Emits progress on every 10th frame and the final frame, without duplicates when polling cancellation.
+pub fn should_report_progress(last_reported: Option<u64>, done: u64, total: u64) -> bool {
+    if done == 0 || last_reported == .Some(done) { return false }
+    done % 10 == 0 || done == total
+}
+
 /// Clients that sent a token hear about once a second how far a render is.
 priv fn report_progress(token: str, done: u64, total: u64) needs { std.sys.Stdio } {
-    if token == "null" || done % 10 != 0 && done != total { return }
+    if token == "null" { return }
     let _ = try std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":$token,\"progress\":$done,\"total\":$total}}\n")
 }

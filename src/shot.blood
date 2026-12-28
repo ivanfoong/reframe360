@@ -305,7 +305,7 @@ pub fn Shot.render_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64
                         }
                     },
                 }
-                if !report(idx + 1) { fail problem("the render was stopped, because nobody is waiting for it any more") }
+                if !report(idx + 1) { fail render_stopped() }
             }
         }
         match move vfi_opt {
@@ -320,7 +320,7 @@ pub fn Shot.render_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64
             if VideoWriter.discard(move writer) is .Some(reason) { fail problem("cannot write $output: $reason") }
             fail e
         },
-        .Ok(_) => VideoWriter.finish(move writer)?,
+        .Ok(_) => VideoWriter.finish(move writer, { => report(plans.len()) })?,
     }
     (slow_count, vfi_warning)
 }
@@ -342,7 +342,7 @@ pub fn Shot.render(shot: Shot, path: CameraPath, shutter_angle: f64, sound: Soun
             if VideoWriter.discard(move writer) is .Some(reason) { fail problem("cannot write $output: $reason") }
             fail e
         },
-        .Ok(_) => VideoWriter.finish(move writer)?,
+        .Ok(_) => VideoWriter.finish(move writer, { => report(count) })?,
     }
 }
 
@@ -401,9 +401,10 @@ priv fn Shot.draw_all(shot: Shot, pictures: [Vec<Exposure>], light: std.sync.Mut
             done += 1
             part = 0
         }
-        if !report(done) { fail problem("the render was stopped, because nobody is waiting for it any more") }
+        if !report(done) { fail render_stopped() }
     }
     writer.add(finished.view_of())?
+    if !report(done) { fail render_stopped() }
 }
 
 priv fn Shot.draw(shot: Shot, stitcher: Stitcher, recorded: LensPictures, exposure: Exposure, light: std.sync.Mutex<Light>) needs { std.tasks.Tasks } {

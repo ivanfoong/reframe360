@@ -774,14 +774,7 @@ pub fn clip_export(asked: ClipExport, report: (u64, u64) -> bool) -> Reply needs
     let verify_res = try verify_exported_clip(staged_path, n, resolved.spec.width, resolved.spec.height, out_fps, expect_audio, expected_trc, allowed_repeats)
     let verification = match verify_res {
         .Ok(v) => {
-            if staged_path != asked.output_path {
-                std.sys.Fs.rename(staged_path, asked.output_path) catch {
-                    std.sys.IoError { kind, .. } => {
-                        let _ = try std.sys.Fs.remove(staged_path)
-                        fail problem("cannot move verified export into ${asked.output_path}: $kind")
-                    },
-                }
-            }
+            publish_file(staged_path, asked.output_path, { => report(n, n) })?
             v
         },
         .Err(e) => {

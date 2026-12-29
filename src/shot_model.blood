@@ -98,7 +98,7 @@ pub struct ShotSpec {
     pub version: u64 = 1
     /// Path to the raw `.insv` or `.lrv` recording. Export automatically prefers the sibling `.insv` original.
     pub recording: str
-    /// Stabilisation reference frame: `world` (FlowState + Direction Lock), `camera_heading`, or `camera` (raw).
+    /// Stabilisation reference frame: `world` (level horizon, fixed compass), `camera_heading` (level horizon, follows camera turns), or `camera` (raw unstabilised).
     pub reference_frame: Hold = Hold.World
     /// Smoothing window in seconds when `reference_frame` is `camera_heading` (default 1.2).
     pub heading_smoothing_s: f64 = 1.2

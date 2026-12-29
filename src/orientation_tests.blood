@@ -51,3 +51,50 @@ test "yaw 0 is where the front lens faced in the first frame" {
     let track = OrientationTrack.solve(recording, .World, 1.0)
     assert heading_of(track.at(0.0).apply(FORWARD)).abs() < 1.0e-6
 }
+
+test "a sustained 10-second corner does not tilt the horizon" {
+    // 60 seconds upright, with a steady 10-second banked turn from t=25s..35s where centripetal force
+    // pushes apparent "up" sideways by 20 degrees (total magnitude 1/cos(20°) = 1.064 g, inside ±0.08 g trust).
+    let motion: Vec<MotionSample> = []
+    let dt = 0.01
+    let corner_accel = (radians(20.0)).tan()
+    for i in 0..6_000 {
+        let time = i.to_f64() * dt
+        let force = if time >= 25.0 && time <= 35.0 {
+            Vec3 { x: corner_accel, y: -1.0, z: 0.0 }
+        } else {
+            UP
+        }
+        motion.push(MotionSample { time, turn_rate: ZERO, force })
+    }
+    let recording = Recording {
+        camera: "test", recorded_at: "", colour_mode: "", calibration: [[], []], window_side: 1.0, cover_scale: 1.0, front_track: 0, readout_seconds: 0.0
+        motion, frame_times: [[0.0], [0.0]], frame_exposures: [[dt], [dt]]
+    }
+    let track = OrientationTrack.solve(recording, .World, 1.0)
+    // With the old 4 s window, mid-corner horizon tilted > 13 degrees; with 15 s it stays under 4 degrees.
+    let mid_up = track.at(30.0).apply(UP)
+    let mid_tilt = degrees(mid_up.dot(UP).clamp(-1.0, 1.0).acos())
+    assert mid_tilt < 4.5
+}
+
+test "clip starting mid-turn does not lock horizon to the first sample" {
+    // 30 seconds where only the very first second has a 20-degree lateral acceleration spike.
+    let motion: Vec<MotionSample> = []
+    let dt = 0.01
+    let spike = (radians(20.0)).tan()
+    for i in 0..3_000 {
+        let time = i.to_f64() * dt
+        let force = if time < 1.0 { Vec3 { x: spike, y: -1.0, z: 0.0 } } else { UP }
+        motion.push(MotionSample { time, turn_rate: ZERO, force })
+    }
+    let recording = Recording {
+        camera: "test", recorded_at: "", colour_mode: "", calibration: [[], []], window_side: 1.0, cover_scale: 1.0, front_track: 0, readout_seconds: 0.0
+        motion, frame_times: [[0.0], [0.0]], frame_exposures: [[dt], [dt]]
+    }
+    let track = OrientationTrack.solve(recording, .World, 1.0)
+    // Edge-clamping previously gave 50% weight to t=0 (~10° tilt); in-bounds smoothing stays under 1.5°.
+    let start_up = track.at(0.0).apply(UP)
+    let start_tilt = degrees(start_up.dot(UP).clamp(-1.0, 1.0).acos())
+    assert start_tilt < 1.5
+}

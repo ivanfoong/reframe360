@@ -43,7 +43,7 @@ pub fn recording_inspect(asked: RecordingInspect) -> Reply needs { std.tasks.Tas
             if asked.output_path is .Some(out) {
                 check_output_not_input(out, shot_referenced_inputs(s, loaded_spec, ""))?
             }
-            .Some(ResolvedShot.compile(loaded_spec, clip.frame_rate)?)
+            .Some(ResolvedShot.compile(loaded_spec, clip.native_frame_rate())?)
         },
         .None => .None,
     }

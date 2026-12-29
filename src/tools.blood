@@ -508,7 +508,16 @@ priv fn run_track_correct(asked: TrackCorrect, report: (u64, u64) -> bool) -> Re
     let src = if asked.original { original_beside(asked.recording) } else { proxy_beside(asked.recording) }
     let shot = Shot.open(src, existing.reference_frame, existing.heading_smoothing_s, .Rec709)?
     let clip = shot.clip
-    let merged = existing.sightings.clone()
+    let existing_fps = existing.frame_rate.per_second().max(1.0)
+    let same_rate = (existing_fps - clip.frame_rate.per_second()).abs() < 1.0e-3
+    let merged: Vec<ResolvedSighting> = []
+    for s in existing.sightings {
+        let remapped = if same_rate { s } else {
+            let f = clip.nearest_frame(s.frame.to_f64() / existing_fps)
+            ResolvedSighting { frame: f, time_s: hundredths(clip.time_of(f)), yaw_deg: s.yaw_deg, pitch_deg: s.pitch_deg, width_deg: s.width_deg, height_deg: s.height_deg }
+        }
+        merged.push(remapped)
+    }
     for raw in asked.sightings.list {
         let s = raw.resolve(clip)?
         // Replace any existing sighting on the same frame, otherwise append.
@@ -523,8 +532,10 @@ priv fn run_track_correct(asked: TrackCorrect, report: (u64, u64) -> bool) -> Re
         if !replaced { merged.push(s) }
     }
     merged.sort_by { a, b => a.frame.cmp(b.frame) }
-    let start_f = std.num.min(existing.start_frame, merged[0].frame)
-    let end_f = std.num.max(existing.end_frame, merged[merged.len() - 1].frame)
+    let existing_start = if same_rate { existing.start_frame } else { clip.nearest_frame(existing.start_frame.to_f64() / existing_fps) }
+    let existing_end = if same_rate { existing.end_frame } else { clip.nearest_frame(existing.end_frame.to_f64() / existing_fps) }
+    let start_f = std.num.min(existing_start, merged[0].frame)
+    let end_f = std.num.max(existing_end, merged[merged.len() - 1].frame)
     let updated = run_tracker(clip, shot.track, existing.name, existing.reference_frame, existing.heading_smoothing_s, start_f, end_f, merged, report)?
     updated.save(asked.track_path)?
     let sheet_jpeg = draw_track_verification_sheet(shot, updated, 9)?

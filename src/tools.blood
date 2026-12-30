@@ -87,7 +87,7 @@ pub struct RecordingScan {
     pub pitch: f64 = 0.0
     /// Horizontal FOV in degrees for a directional view (requires `yaw`).
     pub fov: f64 = 100.0
-    /// Stabilisation reference frame: `world`, `camera_heading`, or `camera`.
+    /// Stabilisation reference frame (default `world`): `world` = level horizon, fixed direction from frame 0 (Studio: FlowState on, Direction Lock off; turning a 90° corner leaves you looking sideways until you keyframe yaw); `camera_heading` = level horizon, turns smoothly where the front lens points (Studio: FlowState + Direction Lock; swinging a selfie stick turns the view too); `fpv` = shake-smoothed follow on all three axes without horizon lock (Studio: FPV Stabilization; smooths bumps and vibration while keeping bike, helmet, or drone lean and pitch); `camera` = raw unstabilised camera body (Studio: FlowState off; every bump and tilt shows through).
     pub reference_frame: Hold = Hold.World
     /// Report a bug, UX friction, or missing feature. Leave out personal names, places, and dates.
     pub complaints: Option<str> = .None
@@ -127,9 +127,9 @@ pub struct RecordingInspect {
     pub width: u64 = 1920
     /// Height for regional crop or shot outline aspect (default 1080).
     pub height: u64 = 1080
-    /// Stabilisation reference frame: `world`, `camera_heading`, or `camera`.
+    /// Stabilisation reference frame (default `world`): `world` = level horizon, fixed direction from frame 0 (Studio: FlowState on, Direction Lock off; turning a 90° corner leaves you looking sideways until you keyframe yaw); `camera_heading` = level horizon, turns smoothly where the front lens points via `heading_smoothing_s` (Studio: FlowState + Direction Lock; swinging a selfie stick turns the view too); `fpv` = shake-smoothed follow on all three axes without horizon lock (Studio: FPV Stabilization; smooths bumps and vibration while keeping bike, helmet, or drone lean and pitch); `camera` = raw unstabilised camera body (Studio: FlowState off; every bump and tilt shows through).
     pub reference_frame: Hold = Hold.World
-    /// Smoothing window in seconds when `reference_frame` is `camera_heading`.
+    /// Smoothing window in seconds when `reference_frame` is `camera_heading` (default 1.2; ignored for `world`, `fpv`, and `camera`).
     pub heading_smoothing_s: f64 = 1.2
     /// Lens cover / filter optical profile: `auto`, `bare`, `nd`, or `guard`.
     pub lens_profile: LensProfile = LensProfile.Auto
@@ -178,9 +178,9 @@ pub struct TrackCreate {
     pub start: Option<f64> = .None
     /// End time in seconds (defaults to latest sighting + 5s or recording end).
     pub end: Option<f64> = .None
-    /// Stabilisation reference frame (`world`, `camera_heading`, or `camera`); must match the shot that uses this track.
+    /// Stabilisation reference frame (`world`, `camera_heading`, `fpv`, or `camera`); must match the shot that uses this track. `world` = level horizon, fixed direction from frame 0; `camera_heading` = level horizon, turns with front lens; `fpv` = shake-smoothed 3-axis follow without horizon lock (keeps lean); `camera` = raw unstabilised.
     pub reference_frame: Hold = Hold.World
-    /// Smoothing window in seconds when `reference_frame` is `camera_heading`.
+    /// Smoothing window in seconds when `reference_frame` is `camera_heading` (default 1.2; ignored for `world`, `fpv`, and `camera`).
     pub heading_smoothing_s: f64 = 1.2
     /// Decode from the 8K .insv original (recommended for small distant subjects < 12°).
     pub original: bool = false
@@ -248,7 +248,7 @@ pub struct ShotInit {
     pub fov: f64 = 80.0
     /// Virtual lens projection (`rectilinear`, `panini`, `fisheye`, `stereographic`).
     pub projection: Projection = Projection.Rectilinear
-    /// Stabilisation reference frame (`world`, `camera_heading`, or `camera`).
+    /// Stabilisation reference frame (default `world`): `world` = level horizon, fixed direction from frame 0 (Studio: FlowState on, Direction Lock off; turning a 90° corner leaves you looking sideways until you keyframe yaw); `camera_heading` = level horizon, turns smoothly where the front lens points (Studio: FlowState + Direction Lock; swinging a selfie stick turns the view too); `fpv` = shake-smoothed follow on all three axes without horizon lock (Studio: FPV Stabilization; smooths bumps and vibration while keeping bike, helmet, or drone lean and pitch); `camera` = raw unstabilised camera body (Studio: FlowState off; every bump and tilt shows through).
     pub reference_frame: Hold = Hold.World
     /// Output width in pixels (default 1920).
     pub width: u64 = 1920
@@ -399,7 +399,7 @@ pub fn what_does_not_fit(bad: std.json.Bad, arguments: str, schema: str) -> str 
         "str" => "text",
         "a list" => "a list in square brackets",
         "Ease" => "one of [\"smooth\", \"linear\"]",
-        "Hold" => "one of [\"world\", \"camera_heading\", \"camera\"]",
+        "Hold" => "one of [\"world\", \"camera_heading\", \"fpv\", \"camera\"]",
         "Sound" => "one of [\"clip\", \"none\"]",
         "Projection" => "one of [\"rectilinear\", \"panini\", \"fisheye\", \"stereographic\"]",
         "LensProfile" => "one of [\"auto\", \"bare\", \"nd\", \"guard\"]",

@@ -202,6 +202,7 @@ priv fn shot_spec_from_legacy_note(note: ClipNote, rate: FrameRate) -> ShotSpec 
     }
     let ref_frame = match note.mode_str {
         "follow" | "camera_heading" => Hold.CameraHeading,
+        "fpv" => Hold.Fpv,
         "camera" => Hold.Camera,
         _ => Hold.World,
     }

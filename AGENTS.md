@@ -33,7 +33,7 @@ Run development commands inside `devenv shell`, which pins Blood and `ffmpeg` an
 
 Keep `version` in `package.blood` and `VERSION` in `src/main.blood` identical. After `blood pkg update`, update `outputHash` in `nix/reframe360.nix`. CI builds `macos-arm64`, `macos-x86_64` (cross-compiled with `--target macos-x64 --lto full`), `linux-x86_64`, and `linux-arm64` with `MACOSX_DEPLOYMENT_TARGET=14.4`. Keep `README.md` download links and documentation aligned with what is actually released and implemented.
 
-This fork runs no check on GitHub Actions. `.husky/pre-push` runs the jobs of the workflow for a Mac before a push of a branch: `blood pkg fetch`, `blood check`, `blood test`, the build for `macos-arm64` and the cross build for `macos-x86_64`. `npm install` installs Husky once. Push from where `blood` is on the PATH, as inside `devenv shell`, and `git push --no-verify` skips the hook.
+This fork runs no check on GitHub Actions. `.husky/pre-push` runs the jobs of the workflow for a Mac before a push of a branch: `blood pkg fetch`, `blood check`, `blood test`, the build for `macos-arm64` and the cross build for `macos-x86_64`. `npm install` installs Husky once. The hook runs the toolchain that `toolchain` in `package.blood` pins: the compiler from the PATH, or from `~/.blood/bin` where the installer of Blood puts it, told the pin when it is of another version. `git push --no-verify` skips the hook.
 
 Unit tests (`blood test`) verify geometry, orientation, and parsing, while changes to rendering, stitching, colour, metadata, or the MCP/CLI interface need end-to-end verification on real `.insv` and `.lrv` recordings. Inspect the rendered frames, video, metadata, and actual tool responses directly.
 

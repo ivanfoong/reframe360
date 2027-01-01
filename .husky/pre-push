@@ -7,9 +7,12 @@
 # workflow sets. The jobs for Linux, Windows and Nix need their systems, and nothing here stands in
 # for them. `git push --no-verify` skips all of it, and a pull request pushed so says it.
 #
-# `blood` is the compiler that `toolchain` in `package.blood` names, as `devenv shell` puts it on
-# the PATH, or as the installer of Blood does. Run the push from where it is on the PATH. Husky is
-# installed once, with `npm install`.
+# `blood` is the compiler, and `toolchain` in `package.blood` names the version this project is
+# built with. Where the installer of Blood put it, `~/.blood/bin` is added to the PATH. A compiler
+# of another version there is told the pin with `BLOOD_TOOLCHAIN`, and then runs the toolchain of
+# that version, which has to be installed beside it. Inside `devenv shell` the compiler is the pin
+# itself. Husky is installed once, with `npm install`.
+#
 #
 # The checks run on the working tree, so what is pushed has to be what is checked out, committed
 # whole. A branch at another commit, or a tree with a change not committed, tracked or new, is refused.
@@ -58,10 +61,32 @@ system="$(uname -s)"
 	say "this hook runs the jobs of the workflow for a Mac alone, and this is $system. Push with --no-verify from where those jobs can run, and say so in the pull request"
 	exit 1
 }
+# Where the installer of Blood puts it, as no shell file has to.
+command -v blood >/dev/null 2>&1 || PATH="$HOME/.blood/bin:$PATH"
 command -v blood >/dev/null 2>&1 || {
-	say "blood is not in PATH. It is the compiler that toolchain in package.blood names, and devenv shell puts it on the PATH"
+	say "blood is in no PATH, and the installer of Blood puts it in ~/.blood/bin, which is not there. Install it, or push from inside devenv shell"
 	exit 1
 }
+# The compiler that runs has to be the one the project pins. A compiler of another version runs
+# the pinned toolchain when BLOOD_TOOLCHAIN names it.
+pin="$(awk -F'"' '/^[[:space:]]*toolchain:/ {print $2}' package.blood)"
+[ -n "$pin" ] || {
+	say "package.blood names no toolchain, so no version of the compiler is pinned"
+	exit 1
+}
+is_pinned() {
+	case "$1" in "blood $pin "*) return 0 ;; esac
+	return 1
+}
+have="$(blood --version 2>/dev/null)"
+if ! is_pinned "$have"; then
+	export BLOOD_TOOLCHAIN="$pin"
+	have="$(blood --version 2>/dev/null)"
+	is_pinned "$have" || {
+		say "package.blood pins Blood $pin. The compiler found is another version, and toolchain $pin is not installed beside it. Its installer adds it: sh install.sh --version $pin --no-default, from the release v$pin of anomalyco/blood"
+		exit 1
+	}
+fi
 command -v clang >/dev/null 2>&1 || {
 	say "clang is not in PATH, and the workflow builds with it. Install the command line tools of Xcode"
 	exit 1

@@ -280,12 +280,13 @@ pub fn has_audio_stream(path: str) -> bool needs { std.sys.Process, std.sys.Env,
     !printed.results.trim().is_empty()
 }
 
-/// Builds an exact-duration speed-matched audio filter graph for `resolved` (handling 1x, slow-mo, speed-up, and freezes).
+/// The sound of a shot from where its recording is sought, so every time is seconds after the first frame of
+/// the shot, which is where FFmpeg puts time zero after its `-ss`.
 priv fn build_audio_filter(clip: Clip, resolved: ResolvedShot) -> str {
     let exact_dur = resolved.duration_s()
+    let start = resolved.source_time_at(0.0)
     if resolved.is_constant_realtime(clip) {
-        let t0 = resolved.source_time_at(0.0)
-        return "[1:a:0]atrim=start=$t0:duration=$exact_dur,asetpts=PTS-STARTPTS,apad=whole_dur=$exact_dur,atrim=duration=$exact_dur[aout]"
+        return "[1:a:0]atrim=start=0:duration=$exact_dur,asetpts=PTS-STARTPTS,apad=whole_dur=$exact_dur,atrim=duration=$exact_dur[aout]"
     }
     // Step frame-by-frame so freezes starting on ANY frame (not just 12-frame multiples) get exact silence
     // without bleeding audio, while merging contiguous frames of matching speed to minimise atempo boundaries.
@@ -333,8 +334,8 @@ priv fn build_audio_filter(clip: Clip, resolved: ResolvedShot) -> str {
         let a = seg_starts[i]
         let b = seg_ends[i]
         let out_dur = resolved.output_time_s((b - a).to_f64())
-        let t0 = resolved.source_time_at(a.to_f64())
-        let t1 = resolved.source_time_at(b.to_f64())
+        let t0 = resolved.source_time_at(a.to_f64()) - start
+        let t1 = resolved.source_time_at(b.to_f64()) - start
         let speed = (t1 - t0) / out_dur.max(1.0e-6)
         let lbl = "as$i"
         if is_freeze[i] {
@@ -343,7 +344,7 @@ priv fn build_audio_filter(clip: Clip, resolved: ResolvedShot) -> str {
             let in_lbl = if real_audio_count == 1 { "[1:a:0]" } else { "[ain$real_idx]" }
             real_idx += 1
             // Read slightly past t1 before atempo so its overlap-add window never shortchanges out_dur.
-            let padded_end = (t1 + 0.08 * speed.max(1.0)).min(clip.duration())
+            let padded_end = (t1 + 0.08 * speed.max(1.0)).min(clip.duration() - start)
             let safe_end = padded_end.max(t0 + 0.02)
             parts.push("${in_lbl}atrim=start=$t0:end=$safe_end,asetpts=PTS-STARTPTS,${atempo_chain(speed)},aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur=$out_dur,atrim=duration=$out_dur,asetpts=PTS-STARTPTS[$lbl]")
         }
@@ -355,12 +356,12 @@ priv fn build_audio_filter(clip: Clip, resolved: ResolvedShot) -> str {
     "${std.text.join(parts, ";")};${std.text.join(labels, "")}concat=n=$count:v=0:a=1,apad=whole_dur=$exact_dur,atrim=duration=$exact_dur,asetpts=PTS-STARTPTS[aout]"
 }
 
-/// `.mp4` is H.264 for sharing; `.mov` is 10-bit ProRes 422 HQ for editing and grading.
-/// Supports exact rational frame rates, speed-matched audio, and optional metadata stripping.
-pub fn VideoWriter.create_for_shot(path: str, width: u64, height: u64, labels: Labels, clip: Clip, resolved: ResolvedShot, with_sound: bool) -> VideoWriter needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
+/// The FFmpeg command that encodes a shot: the drawn frames on stdin, and the sound of the recording.
+/// The recording is sought to the first frame of the shot, or FFmpeg reads it from its start.
+/// `audio_present` is whether the recording has sound to take.
+priv fn encoder_args_for_shot(path: str, width: u64, height: u64, labels: Labels, clip: Clip, resolved: ResolvedShot, audio_present: bool) -> Vec<str> fails { Problem } {
     let fps = resolved.frame_rate.per_second()
     let most_bits = (width * height).to_f64() * fps * MOST_BITS_PER_PIXEL
-    let audio_present = with_sound && has_audio_stream(clip.path)
     let codec: Vec<str> = if path.ends_with(".mp4") {
         let c: Vec<str> = ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-maxrate", "${most_bits.to_u64()}", "-bufsize", "${(2.0 * most_bits).to_u64()}", "-pix_fmt", "yuv420p"]
         if audio_present { c.append_move(["-c:a", "aac", "-b:a", "192k"]) }
@@ -377,9 +378,7 @@ pub fn VideoWriter.create_for_shot(path: str, width: u64, height: u64, labels: L
     if labels.timecode is .Some(timecode) && path.ends_with(".mov") { codec.append_move(["-timecode", timecode.clone()]) }
     if labels.filmed is .Some(moment) { codec.append_move(["-metadata", "creation_time=${std.time.format_rfc3339(moment)}"]) }
     if labels.comment is .Some(comment) { codec.append_move(["-metadata", "comment=$comment"]) }
-    make_folder_for(path)?
     let rate = "${resolved.frame_rate.frames}/${resolved.frame_rate.seconds}"
-    let unfinished = "$path.part"
     let vfilter = "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,setparams=colorspace=bt709:range=tv${labels.colour_names}"
     let args: Vec<str> = [
         "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", "${width}x$height", "-r", rate, "-i", "pipe:0",
@@ -387,7 +386,7 @@ pub fn VideoWriter.create_for_shot(path: str, width: u64, height: u64, labels: L
     if audio_present {
         let audio_fg = build_audio_filter(clip, resolved)
         args.append_move([
-            "-i", clip.path.clone(),
+            "-ss", "${resolved.source_time_at(0.0)}", "-i", clip.path.clone(),
             "-filter_complex", "[0:v:0]$vfilter[vout];$audio_fg",
             "-map", "[vout]", "-map", "[aout]",
         ])
@@ -395,9 +394,18 @@ pub fn VideoWriter.create_for_shot(path: str, width: u64, height: u64, labels: L
         args.append_move(["-map", "0:v:0", "-vf", vfilter])
     }
     args.append_move(move codec)
-    args.push(unfinished.clone())
+    args.push("$path.part")
+    args
+}
+
+/// `.mp4` is H.264 for sharing; `.mov` is 10-bit ProRes 422 HQ for editing and grading.
+/// Supports exact rational frame rates, speed-matched audio, and optional metadata stripping.
+pub fn VideoWriter.create_for_shot(path: str, width: u64, height: u64, labels: Labels, clip: Clip, resolved: ResolvedShot, with_sound: bool) -> VideoWriter needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let audio_present = with_sound && has_audio_stream(clip.path)
+    let args = encoder_args_for_shot(path, width, height, labels, clip, resolved, audio_present)?
+    make_folder_for(path)?
     let ffmpeg = std.sync.Mutex.new(spawn_encoder(move args)?)
-    VideoWriter { ffmpeg, unfinished, finished: path.clone(), has_stopped: false }
+    VideoWriter { ffmpeg, unfinished: "$path.part", finished: path.clone(), has_stopped: false }
 }
 
 /// `.mp4` is H.264 for sharing; `.mov` is 10-bit ProRes 422 HQ for editing and grading.
@@ -433,14 +441,18 @@ pub const WRITER_FRAME_TIMEOUT_NS: u64 = 120_000_000_000
 
 pub fn render_stopped() -> Problem { problem("the render was stopped, because nobody is waiting for it any more") }
 
-pub fn writer_stop_reason(polls: u64, still_waiting: bool) -> Option<str> {
-    writer_stop_reason_with_limit(polls, WRITER_FRAME_TIMEOUT_NS / WRITER_POLL_NS, still_waiting)
+pub fn writer_stop_reason(polls: u64, still_waiting: bool, done: u64) -> Option<str> {
+    writer_stop_reason_with_limit(polls, WRITER_FRAME_TIMEOUT_NS / WRITER_POLL_NS, still_waiting, done)
 }
 
-priv fn writer_stop_reason_with_limit(polls: u64, limit_polls: u64, still_waiting: bool) -> Option<str> {
+/// `done` is the frame that was being written, from 0.
+priv fn writer_stop_reason_with_limit(polls: u64, limit_polls: u64, still_waiting: bool, done: u64) -> Option<str> {
     if !still_waiting { return .Some("the render was stopped, because nobody is waiting for it any more") }
     if polls >= limit_polls {
-        return .Some("ffmpeg did not accept a frame within two minutes. Check the encoder and output disk")
+        if done == 0 {
+            return .Some("ffmpeg did not take the first frame within two minutes. Before its first frame it opens its inputs, reading the recording when the shot has sound, so look at the mount of the recording, then the encoder and the output disk")
+        }
+        return .Some("ffmpeg took no frame for two minutes after frame $done. Check the encoder and the output disk")
     }
     .None
 }
@@ -452,6 +464,7 @@ pub fn write_interruptible(
     bytes: [u8],
     poll_ns: u64,
     limit_polls: u64,
+    done: u64,
     still_waiting: () -> bool,
 ) -> Result<(), std.sys.IoError> needs { std.tasks.Tasks } fails { Problem } {
     let stop_reason: Option<str> = .None
@@ -465,7 +478,7 @@ pub fn write_interruptible(
         let polls: u64 = 0
         while !finished_write.wait_timeout(poll_ns) {
             polls += 1
-            if writer_stop_reason_with_limit(polls, limit_polls, still_waiting()) is .Some(reason) {
+            if writer_stop_reason_with_limit(polls, limit_polls, still_waiting(), done) is .Some(reason) {
                 stop_reason = .Some(reason)
                 std.tasks.scope_token().cancel()
                 break
@@ -478,7 +491,7 @@ pub fn write_interruptible(
 }
 
 pub fn VideoWriter.add(mut writer: VideoWriter, rgb48: [u8], done: u64, report: u64 -> bool) needs { std.tasks.Tasks, std.sys.Process } fails { Problem } {
-    match write_interruptible(writer.ffmpeg, rgb48, WRITER_POLL_NS, WRITER_FRAME_TIMEOUT_NS / WRITER_POLL_NS, { => report(done) })? {
+    match write_interruptible(writer.ffmpeg, rgb48, WRITER_POLL_NS, WRITER_FRAME_TIMEOUT_NS / WRITER_POLL_NS, done, { => report(done) })? {
         .Ok(_) => (),
         .Err(std.sys.IoError { kind, .. }) => {
             writer.has_stopped = true

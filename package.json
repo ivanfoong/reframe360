@@ -1,0 +1,11 @@
+{
+	"name": "reframe360",
+	"private": true,
+	"description": "Only the Git hooks of this fork. The tool itself is written in Blood and built as AGENTS.md says.",
+	"scripts": {
+		"prepare": "husky"
+	},
+	"devDependencies": {
+		"husky": "9.1.7"
+	}
+}

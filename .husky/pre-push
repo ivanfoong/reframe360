@@ -1,0 +1,88 @@
+# The checks of CI, before a push.
+#
+# The workflow of this repository runs on no push from this fork, and no check of it is left to
+# GitHub Actions. This runs what its two jobs for a Mac run, on the machine that pushes: `blood pkg
+# fetch`, `blood check`, `blood test`, `blood build --lto thin` for `macos-arm64`, and
+# `blood build --target macos-x64 --lto full` for `macos-x86_64`, with the environment that the
+# workflow sets. The jobs for Linux, Windows and Nix need their systems, and nothing here stands in
+# for them. `git push --no-verify` skips all of it, and a pull request pushed so says it.
+#
+# `blood` is the compiler that `toolchain` in `package.blood` names, as `devenv shell` puts it on
+# the PATH, or as the installer of Blood does. Run the push from where it is on the PATH. Husky is
+# installed once, with `npm install`.
+#
+# The checks run on the working tree, so what is pushed has to be what is checked out, committed
+# whole. A branch at another commit, or a tree with a change not committed, tracked or new, is refused.
+#
+# stdin carries a line per ref that is pushed: <local ref> <local sha> <remote ref> <remote sha>.
+
+say() {
+	printf 'pre-push: %s\n' "$*"
+}
+
+head="$(git rev-parse HEAD)"
+branches=0
+elsewhere=0
+elsewhere_ref=
+while read -r local_ref local_sha remote_ref remote_sha; do
+	case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+	# A deletion: a sha of zeros alone.
+	case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+	branches=$((branches + 1))
+	if [ "$local_sha" != "$head" ]; then
+		elsewhere=1
+		[ -n "$elsewhere_ref" ] || elsewhere_ref="$remote_ref at $local_sha"
+	fi
+done
+if [ "$branches" = 0 ]; then
+	say "no branch is pushed, so nothing runs"
+	exit 0
+fi
+if [ "$elsewhere" = 1 ]; then
+	say "a branch is pushed at a commit other than $head, which is checked out, and the checks run on the working tree: $elsewhere_ref. Check out that commit to push it"
+	exit 1
+fi
+status="$(git status --porcelain --untracked-files=normal)" || {
+	say "git status failed, so the tree cannot be read"
+	exit 1
+}
+if [ -n "$status" ]; then
+	say "the working tree has changes not committed, and the checks would run on them and not on $head. Commit them, or set them aside, first:"
+	printf '%s\n' "$status"
+	exit 1
+fi
+
+# What the checks need, each said here before a step fails in it.
+system="$(uname -s)"
+[ "$system" = Darwin ] || {
+	say "this hook runs the jobs of the workflow for a Mac alone, and this is $system. Push with --no-verify from where those jobs can run, and say so in the pull request"
+	exit 1
+}
+command -v blood >/dev/null 2>&1 || {
+	say "blood is not in PATH. It is the compiler that toolchain in package.blood names, and devenv shell puts it on the PATH"
+	exit 1
+}
+command -v clang >/dev/null 2>&1 || {
+	say "clang is not in PATH, and the workflow builds with it. Install the command line tools of Xcode"
+	exit 1
+}
+export BLOOD_CC=clang
+export MACOSX_DEPLOYMENT_TARGET=14.4
+
+out="$(mktemp -d)" || {
+	say "mktemp failed"
+	exit 1
+}
+trap 'rm -rf "$out"' EXIT
+say "pkg fetch"
+blood pkg fetch
+say "check"
+blood check
+say "test"
+blood test
+say "build, macos-arm64"
+blood build --lto thin -o "$out/reframe360"
+"$out/reframe360" --version
+say "build, macos-x86_64"
+blood build --target macos-x64 --lto full -o "$out/reframe360-x64"
+say "done"

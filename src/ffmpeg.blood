@@ -166,8 +166,9 @@ priv fn read_pictures(commands: Vec<std.sys.RawCommand>, at_once: u64, picture_b
     pictures
 }
 
-/// Decodes some frames of a clip, in order, each as the bytes of a `LensPictures`.
-pub linear struct FrameReader { priv ffmpeg: std.sys.ReadPipeChild, priv frame_bytes: u64, priv read_ahead: std.bytes.Bytes, priv coming: Vec<u64>, priv done: u64, priv frame_seconds: f64 }
+/// Decodes some frames of a clip, in order, each as the bytes of a `LensPictures`, and remembers the frames that
+/// carry the mark of the frame before them.
+pub linear struct FrameReader { priv ffmpeg: std.sys.ReadPipeChild, priv frame_bytes: u64, priv read_ahead: std.bytes.Bytes, priv coming: Vec<u64>, priv done: u64, priv frame_seconds: f64, priv repeated: Vec<u64>, priv marked: bool, priv mark: u64 }
 
 pub fn FrameReader.open(clip: Clip, wanted: [u64], lens_px: u64) -> FrameReader needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
     let coming = handed_over(wanted)
@@ -193,7 +194,27 @@ priv fn FrameReader.start(clip: Clip, command: std.sys.RawCommand, move coming: 
     let ffmpeg = std.sys.spawn_stdout_raw(command, options) catch {
         std.sys.IoError { kind, .. } => fail could_not_start(ffmpeg_path(), kind),
     }
-    FrameReader { ffmpeg, frame_bytes: lens_pictures_bytes(lens_px), read_ahead: std.bytes.Bytes.new(), coming, done: 0, frame_seconds: clip.time_of(1) }
+    FrameReader { ffmpeg, frame_bytes: lens_pictures_bytes(lens_px), read_ahead: std.bytes.Bytes.new(), coming, done: 0, frame_seconds: clip.time_of(1), repeated: [], marked: false, mark: 0 }
+}
+
+/// The frames handed over so far that carry the mark of the frame before them: what a frame the camera wrote
+/// twice, or one given again by a decoder that dropped the next, comes to.
+pub fn FrameReader.repeated(reader: FrameReader) -> Vec<u64> { reader.repeated.clone() }
+
+/// How far apart the pairs of bytes that mark a frame are. A pair in `FRAME_MARK_STRIDE` tells two captures of a
+/// still scene apart, since the noise of the sensor is in every sample, for a share of the work.
+priv const FRAME_MARK_STRIDE: u64 = 8
+
+/// FNV-1a over two bytes in each `FRAME_MARK_STRIDE` of a frame, read as one little-endian word, so that a
+/// 16-bit sample is read whole and not by its low byte alone.
+priv fn frame_mark(bytes: [u8]) -> u64 {
+    let mark: u64 = 0xcbf29ce484222325
+    let i: u64 = 0
+    while i + 1 < bytes.len() {
+        mark = (mark ^ (bytes[i].to_u64() | (bytes[i + 1].to_u64() << 8))).wrapping_mul(0x100000001b3)
+        i += FRAME_MARK_STRIDE
+    }
+    mark
 }
 
 /// Fills `frame` with the frame of that number, one of those wanted. They can only be read in order.
@@ -222,10 +243,14 @@ priv fn FrameReader.next(mut reader: FrameReader, mut frame: std.bytes.Bytes) ne
     reader.read_ahead.clear()
     reader.read_ahead.push_bytes(frame.view_range(reader.frame_bytes, frame.len()))
     frame.truncate(reader.frame_bytes)
+    let mark = frame_mark(frame.view_of())
+    if reader.marked && mark == reader.mark { reader.repeated.push(reader.coming[reader.done]) }
+    reader.marked = true
+    reader.mark = mark
 }
 
 pub fn FrameReader.close(move reader: FrameReader) needs { std.sys.Process } {
-    let FrameReader { ffmpeg, frame_bytes: _, read_ahead: _, coming: _, done: _, frame_seconds: _ } = move reader
+    let FrameReader { ffmpeg, frame_bytes: _, read_ahead: _, coming: _, done: _, frame_seconds: _, repeated: _, marked: _, mark: _ } = move reader
     std.sys.ReadPipeChild.abort(move ffmpeg)
 }
 

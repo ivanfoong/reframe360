@@ -620,7 +620,7 @@ pub fn shot_preview(asked: ShotPreview, report: (u64, u64) -> bool) -> Reply nee
             timecode: .None
             comment: .Some(std.json.encode(note))
         }
-        let (interp_count, vfi_warning) = shot.render_resolved(resolved, start_f, end_f, pw, ph, out_path, labels, resolved.spec.sound is .Clip, { done => report(done, end_f - start_f) })?
+        let (interp_count, vfi_warning, _) = shot.render_resolved(resolved, start_f, end_f, pw, ph, out_path, labels, resolved.spec.sound is .Clip, { done => report(done, end_f - start_f) })?
         let facts = ShotPreviewFacts {
             is_preview: true
             source_quality: if source.ends_with(".lrv") { "proxy" } else { "original" }
@@ -757,7 +757,7 @@ pub fn clip_export(asked: ClipExport, report: (u64, u64) -> bool) -> Reply needs
     // so a failed verification never destroys an existing good master.
     let ext = if asked.output_path.ends_with(".mov") { ".mov" } else if asked.output_path.ends_with(".mp4") { ".mp4" } else { "" }
     let staged_path = if ext.is_empty() { asked.output_path.clone() } else { "${asked.output_path}.staging_${std.os.current_pid()}$ext" }
-    let (interp_count, vfi_warning) = shot.render_resolved(resolved, 0, n, resolved.spec.width, resolved.spec.height, staged_path, labels, with_sound, { done => report(done, n) })?
+    let (interp_count, vfi_warning, repeated) = shot.render_resolved(resolved, 0, n, resolved.spec.width, resolved.spec.height, staged_path, labels, with_sound, { done => report(done, n) })?
 
     let expected_trc = match grading {
         .Rec709 | .Look { .. } => "bt709",
@@ -780,7 +780,10 @@ pub fn clip_export(asked: ClipExport, report: (u64, u64) -> bool) -> Reply needs
             allowed_repeats.push(is_freeze || is_vfi_fallback)
         }
     }
-    let verify_res = try verify_exported_clip(staged_path, n, resolved.spec.width, resolved.spec.height, out_fps, expect_audio, expected_trc, allowed_repeats, report)
+    // Where a frame the reader was handed with the mark of the one before it lands on the output, in step with the
+    // recording. The check pairs it with what the file holds.
+    let recording_repeats = repeats_in_output(n, repeated, { i => shot.clip.nearest_frame(resolved.source_time_at(i.to_f64())) })
+    let verify_res = try verify_exported_clip(staged_path, n, resolved.spec.width, resolved.spec.height, out_fps, expect_audio, expected_trc, allowed_repeats, recording_repeats, report)
     let verification = match verify_res {
         .Ok(v) => {
             publish_file(staged_path, asked.output_path, { => report(n, n) })?

@@ -2,26 +2,68 @@ namespace reframe360
 
 test "export verification counts a single frame and every frame of a freeze" {
     let scan = ExportScan {}
-    scan.observe([], [8], [true])
+    scan.observe([], [8], [true], [])
     assert scan.count == 1 && scan.unexpected == 0
-    scan.observe([8], [8], [true, true, true])
-    scan.observe([8], [8], [true, true, true])
+    scan.observe([8], [8], [true, true, true], [false, true, true])
+    scan.observe([8], [8], [true, true, true], [false, true, true])
     assert scan.count == 3 && scan.unexpected == 0 && !scan.repeated_edge
 }
 
-test "repeat indices refer to decoded frames and the last edge follows EOF" {
+test "the file repeating a frame to the byte is named, and the last edge follows EOF" {
     let scan = ExportScan {}
-    scan.observe([], [10], [])
-    scan.observe([10], [50], [])
-    scan.observe([50], [50], [])
+    scan.observe([], [10], [], [])
+    scan.observe([10], [50], [], [])
+    scan.observe([50], [50], [], [])
     assert scan.first_bad is .Some(2) && scan.repeated_edge
-    scan.observe([50], [60], [])
+    scan.observe([50], [60], [], [])
     assert !scan.repeated_edge
-    scan.observe([60], [60], [])
+    scan.observe([60], [60], [], [])
     assert scan.count == 5 && scan.unexpected == 2 && scan.repeated_edge
     let first = ExportScan {}
-    first.observe([], [10], [])
-    first.observe([10], [10], [])
-    first.observe([10], [50], [])
+    first.observe([], [10], [], [])
+    first.observe([10], [10], [], [])
+    first.observe([10], [50], [], [])
     assert first.first_bad is .Some(1) && first.repeated_edge
+}
+
+test "a still scene is not a repeat: its frames look alike, and the recording gave none of them twice" {
+    let alike: [u8] = [if i % 4 == 0 { 11 } else { 10 } for i in 0..160]
+    let scan = ExportScan {}
+    scan.observe([], [10 for _ in 0..160], [], [])
+    for i in 1..240 { scan.observe([10 for _ in 0..160], alike, [], []) }
+    assert scan.count == 240 && scan.unexpected == 0 && scan.first_bad is .None && !scan.repeated_edge
+    let difference = frame_mad([10 for _ in 0..160], alike)
+    assert difference > 0.0 && difference < 0.35
+}
+
+test "a frame that looks like a repeat is one where the recording gave it twice, and not where the shot allows it" {
+    let alike: [u8] = [if i % 4 == 0 { 11 } else { 10 } for i in 0..160]
+    let from_recording = [false, false, true, false, true, false]
+    let scan = ExportScan {}
+    scan.observe([], [10 for _ in 0..160], [], from_recording)
+    for i in 1..6 { scan.observe([10 for _ in 0..160], alike, [], from_recording) }
+    assert scan.count == 6 && scan.unexpected == 2 && scan.first_bad is .Some(2) && !scan.repeated_edge
+    let frozen = ExportScan {}
+    frozen.observe([], [10 for _ in 0..160], [true], from_recording)
+    for i in 1..6 { frozen.observe([10 for _ in 0..160], alike, [true, true, true, true, true, true], from_recording) }
+    assert frozen.unexpected == 0
+}
+
+test "a frame the reader got twice lands on the output frame that shows it, in step with the recording" {
+    let in_step = repeats_in_output(4, [2], { i => i })
+    assert !in_step[0] && !in_step[1] && in_step[2] && !in_step[3]
+    let twice_the_speed = repeats_in_output(4, [2], { i => i * 2 })
+    assert !twice_the_speed[0] && !twice_the_speed[1] && !twice_the_speed[2] && !twice_the_speed[3]
+    let held = repeats_in_output(3, [1], { _ => 1 })
+    assert !held[0] && !held[1] && !held[2]
+}
+
+test "the mark of a frame reads a 16-bit sample whole, and tells frames apart by one sampled sample" {
+    let frame: [u8] = [(i + 1).to_u8() for i in 0..40]
+    let again: [u8] = [(i + 1).to_u8() for i in 0..40]
+    let high_byte: [u8] = [if i == FRAME_MARK_STRIDE + 1 { 99 } else { (i + 1).to_u8() } for i in 0..40]
+    let in_between: [u8] = [if i == 2 { 99 } else { (i + 1).to_u8() } for i in 0..40]
+    assert frame_mark(frame) == frame_mark(again)
+    assert frame_mark(frame) != frame_mark(high_byte)
+    assert frame_mark(frame) == frame_mark(in_between)
 }

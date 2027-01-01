@@ -28,10 +28,18 @@ priv fn spawn_test_child(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sy
 }
 
 test "cancellation interrupts a pending write before the per-frame timeout" {
-    assert writer_stop_reason(1, true) is .None
-    assert writer_stop_reason(1, false) is .Some(message) && message.contains("stopped")
-    assert writer_stop_reason(119_000_000_000 / WRITER_POLL_NS, true) is .None
-    assert writer_stop_reason(120_000_000_000 / WRITER_POLL_NS, true) is .Some(reason) && reason.contains("ffmpeg")
+    assert writer_stop_reason(1, true, 0) is .None
+    assert writer_stop_reason(1, false, 0) is .Some(message) && message.contains("stopped")
+    assert writer_stop_reason(119_000_000_000 / WRITER_POLL_NS, true, 0) is .None
+    assert writer_stop_reason(120_000_000_000 / WRITER_POLL_NS, true, 0) is .Some(reason) && reason.contains("ffmpeg")
+}
+
+test "a timed-out write says which frame ffmpeg did not take and what it was doing before its first" {
+    let limit = WRITER_FRAME_TIMEOUT_NS / WRITER_POLL_NS
+    let first = writer_stop_reason(limit, true, 0).get()?
+    assert first.contains("first frame") && first.contains("two minutes") && first.contains("recording")
+    let later = writer_stop_reason(limit, true, 37).get()?
+    assert later.contains("frame 37") && later.contains("two minutes") && !later.contains("first frame")
 }
 
 test "blocked subprocess writes stop promptly on cancellation and timeout" {
@@ -40,14 +48,14 @@ test "blocked subprocess writes stop promptly on cancellation and timeout" {
         payload.resize(2_000_000, 0)
 
         let child_cancel = std.sync.Mutex.new(spawn_test_child(stalled_child_command())?)
-        let cancelled = try write_interruptible(child_cancel, payload.view_of(), 50_000_000, 100, { => false })
+        let cancelled = try write_interruptible(child_cancel, payload.view_of(), 50_000_000, 100, 0, { => false })
         std.sys.IoChild.abort(std.sync.Mutex.into_inner(move child_cancel))
         assert cancelled is .Err(e) && e.message.contains("stopped")
 
         let child_timeout = std.sync.Mutex.new(spawn_test_child(stalled_child_command())?)
-        let timed_out = try write_interruptible(child_timeout, payload.view_of(), 50_000_000, 2, { => true })
+        let timed_out = try write_interruptible(child_timeout, payload.view_of(), 50_000_000, 2, 0, { => true })
         std.sys.IoChild.abort(std.sync.Mutex.into_inner(move child_timeout))
-        assert timed_out is .Err(e) && e.message.contains("two minutes")
+        assert timed_out is .Err(e) && e.message.contains("two minutes") && e.message.contains("first frame")
 
         if !(std.os.target() is .Windows) {
             let child_ok = std.sync.Mutex.new(spawn_test_child(std.sys.Command {
@@ -58,7 +66,7 @@ test "blocked subprocess writes stop promptly on cancellation and timeout" {
                 stderr: .Capture
                 timeout_ns: 0
             })?)
-            let ok_write = try write_interruptible(child_ok, payload.view_of(), 50_000_000, 100, { => true })
+            let ok_write = try write_interruptible(child_ok, payload.view_of(), 50_000_000, 100, 0, { => true })
             let proc = std.sync.Mutex.into_inner(move child_ok)
             assert ok_write is .Ok(.Ok(_))
             let done = std.sys.IoChild.close(move proc)?
@@ -123,5 +131,86 @@ test "discard keeps stderr diagnostics and returns none when stderr is empty" {
             has_stopped: true
         }
         assert VideoWriter.discard(move empty_err) is .None
+    }
+}
+
+priv fn place_of(args: Vec<str>, wanted: str) -> i64 {
+    for i in 0..args.len() {
+        if args[i] == wanted { return i.to_i64() }
+    }
+    -1
+}
+
+/// Every `name=<number>` in `text`, in order.
+priv fn numbers_after(text: str, name: str) -> Vec<f64> {
+    let found: Vec<f64> = []
+    let pieces = text.split("$name=")
+    for piece in pieces[1..pieces.len()] {
+        let digits = piece.split(":")[0].split(",")[0].split("[")[0]
+        found.push(std.num.parse_f64(digits) ?? -1.0)
+    }
+    found
+}
+
+priv fn clip_of_rate(frames: u64, seconds: u64) -> Clip {
+    Clip {
+        path: "front.insv"
+        recording: Recording {
+            camera: "test", recorded_at: "", colour_mode: "", calibration: [[], []], window_side: 1.0, cover_scale: 1.0, front_track: 0, readout_seconds: 0.0
+            motion: [], frame_times: [[], []], frame_exposures: [[], []]
+        }
+        frame_rate: FrameRate { frames, seconds }
+        frame_count: 3600 * frames / seconds
+        lens_px: 2880
+        layout: .TwoFiles { back_path: "back.insv" }
+        is_limited_bt709: false
+        is_10_bit: false
+        colour: .X3Log
+        began: .None
+    }
+}
+
+priv fn plain_labels() -> Labels { Labels { colour_names: "", filmed: .None, timecode: .None, comment: .None } }
+
+test "the encoder seeks the recording to the window of the shot for its sound, and times the sound from there" {
+    provide { std.sys.MemFs } {
+        let clip = clip_of_rate(25, 1)
+        let steady = ShotSpec {
+            recording: "front.insv"
+            duration_frames: 100
+            source_time_s: [ScalarKey { frame: 0.0, value: 600.0, ease: .Linear }, ScalarKey { frame: 100.0, value: 604.0, ease: .Linear }]
+        }
+        let args = encoder_args_for_shot("out.mp4", 1920, 1080, plain_labels(), clip, ResolvedShot.compile(steady, clip.frame_rate)?, true)?
+        let seek = place_of(args, "-ss")
+        assert seek > 0
+        assert close_enough(std.num.parse_f64(args[(seek + 1).to_u64()]) ?? -1.0, 600.0, 0.001)
+        assert args[(seek + 2).to_u64()] == "-i" && args[(seek + 3).to_u64()] == "front.insv"
+        let graph = args[(place_of(args, "-filter_complex") + 1).to_u64()]
+        assert numbers_after(graph, "atrim=start") == [0.0]
+        assert numbers_after(graph, "atrim=duration") == [4.0]
+
+        // With speed changes, the times of the sound are still counted from the window.
+        let ramps = ShotSpec {
+            recording: "front.insv"
+            duration_frames: 100
+            source_time_s: [
+                ScalarKey { frame: 0.0, value: 600.0, ease: .Linear },
+                ScalarKey { frame: 25.0, value: 601.0, ease: .Linear },
+                ScalarKey { frame: 50.0, value: 601.4, ease: .Linear },
+                ScalarKey { frame: 75.0, value: 601.4, ease: .Linear },
+                ScalarKey { frame: 100.0, value: 603.4, ease: .Linear },
+            ]
+        }
+        let graph = encoder_args_for_shot("out.mp4", 1920, 1080, plain_labels(), clip, ResolvedShot.compile(ramps, clip.frame_rate)?, true)?[(place_of(args, "-filter_complex") + 1).to_u64()]
+        let starts = numbers_after(graph, "atrim=start")
+        assert starts.len() == 3
+        assert close_enough(starts[0], 0.0, 0.001) && close_enough(starts[1], 1.0, 0.001) && close_enough(starts[2], 1.4, 0.001)
+        let ends = numbers_after(graph, "atrim=duration")
+        assert ends.len() == 4 && close_enough(ends[0], 1.0, 0.001) && close_enough(ends[3], 4.0, 0.001)
+
+        let silent = encoder_args_for_shot("out.mp4", 1920, 1080, plain_labels(), clip, ResolvedShot.compile(steady, clip.frame_rate)?, false)?
+        let input = place_of(silent, "-i")
+        assert input > 0 && silent[(input + 1).to_u64()] == "pipe:0"
+        assert place_of(silent, "-ss") == -1 && place_of(silent, "front.insv") == -1
     }
 }

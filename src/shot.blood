@@ -189,8 +189,10 @@ pub fn Shot.plan_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64, 
 }
 
 /// Renders `[start_frame, end_frame)` of `resolved` to `output` using adaptive virtual blur and
-/// 16-bit optical-flow interpolation on `< 1x` slow-motion or frame-rate-upsampled frames. Returns `(interpolated_count, vfi_warning)`.
-pub fn Shot.render_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64, end_frame: u64, width: u64, height: u64, output: str, labels: Labels, with_sound: bool, report: u64 -> bool) -> (u64, Option<str>) needs { std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
+/// 16-bit optical-flow interpolation on `< 1x` slow-motion or frame-rate-upsampled frames. Returns
+/// `(interpolated_count, vfi_warning, repeated)`, where `repeated` are the recording frames the reader was
+/// handed with the mark of the frame before them.
+pub fn Shot.render_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64, end_frame: u64, width: u64, height: u64, output: str, labels: Labels, with_sound: bool, report: u64 -> bool) -> (u64, Option<str>, Vec<u64>) needs { std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
     let needs_interp = resolved.needs_interpolation(shot.clip.native_frame_rate().per_second())
     let vfi_path: Option<str> = if needs_interp { find_interpolator_path() } else { .None }
     let vfi_warning: Option<str> = if needs_interp && vfi_path is .None {
@@ -326,9 +328,10 @@ pub fn Shot.render_resolved(shot: Shot, resolved: ResolvedShot, start_frame: u64
             loop_res?
         }
     }
+    let repeated = reader.repeated()
     FrameReader.close(move reader)
     complete_video(move writer, move run_result, output, total_frames, report)?
-    (slow_count, vfi_warning)
+    (slow_count, vfi_warning, repeated)
 }
 
 /// How many pictures a move makes.

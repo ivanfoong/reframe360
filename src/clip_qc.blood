@@ -56,7 +56,11 @@ pub struct ExportVerification {
     pub color_primaries: str
     pub color_transfer: str
     pub color_space: str
+    /// Whether a repeat the shot did not allow is the first pair of the file or its last frame.
     pub repeated_edge_frames: bool
+    /// How many frames repeat the one before them where the shot allows none: those the file holds again to the byte,
+    /// and those that look like it where the recording gave their frame twice. One the tool wrote twice in a way the
+    /// encoder does not copy exactly is not seen.
     pub unexpected_repeated_frames: u64
 }
 
@@ -84,9 +88,14 @@ pub struct ExportScan {
     pub repeated_edge: bool = false
 }
 
-pub fn ExportScan.observe(mut scan: ExportScan, previous: [u8], current: [u8], allowed: [bool]) {
+/// `allowed` says for each frame whether the shot lets it repeat the one before. A frame repeats when the file
+/// holds the frame before it again, to the byte, or when it looks like it and the reader was handed its frame of
+/// the recording with the mark of the one before it. Looking like it alone says nothing: a still scene looks like it.
+pub fn ExportScan.observe(mut scan: ExportScan, previous: [u8], current: [u8], allowed: [bool], recording_repeat: [bool]) {
     let i = scan.count
-    let repeated = i > 0 && !(i < allowed.len() && allowed[i]) && frame_mad(previous, current) < 0.35
+    let from_recording = i < recording_repeat.len() && recording_repeat[i]
+    let difference = frame_mad(previous, current)
+    let repeated = i > 0 && (difference == 0.0 || (from_recording && difference < 0.35)) && !(i < allowed.len() && allowed[i])
     if repeated {
         scan.unexpected += 1
         if scan.first_bad is .None { scan.first_bad = .Some(i) }
@@ -94,6 +103,20 @@ pub fn ExportScan.observe(mut scan: ExportScan, previous: [u8], current: [u8], a
     // The last edge is only known at EOF.
     scan.repeated_edge = scan.first_bad is .Some(1) || repeated
     scan.count += 1
+}
+
+/// For each frame of an export, whether it shows, in step with the recording, a frame that the reader was handed
+/// with the mark of the one before it. `repeated` are those frames, and `source_of` gives the frame of the
+/// recording that each output frame shows. A frame shown again by a hold is for the allowances of the shot to judge.
+pub fn repeats_in_output(count: u64, repeated: Vec<u64>, source_of: (u64) -> u64) -> Vec<bool> {
+    let flags: Vec<bool> = []
+    let shown_before: u64 = 0
+    for i in 0..count {
+        let shown = source_of(i)
+        flags.push(i > 0 && shown == shown_before + 1 && repeated.contains(shown))
+        shown_before = shown
+    }
+    flags
 }
 
 /// Reads one chunk from a verification child, polling `report` every `poll_ns` while blocked.
@@ -113,7 +136,7 @@ pub fn read_scan_chunk(mut child: std.sys.ReadPipeChild, mut into: std.bytes.Byt
 
 /// Keep one sample per decoded frame. Timestamp-based duplication or dropping would
 /// change both the count and the indices of permitted repeats.
-priv fn scan_export(path: str, allowed_repeats: [bool], done: u64, total: u64, report: (u64, u64) -> bool) -> ExportScan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
+priv fn scan_export(path: str, allowed_repeats: [bool], recording_repeats: [bool], done: u64, total: u64, report: (u64, u64) -> bool) -> ExportScan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
     if !report(done, total) { fail render_stopped() }
     let w: u64 = 160
     let h: u64 = 90
@@ -149,7 +172,7 @@ priv fn scan_export(path: str, allowed_repeats: [bool], done: u64, total: u64, r
         read_ahead.clear()
         read_ahead.push_bytes(cur.view_range(frame_bytes, cur.len()))
         cur.truncate(frame_bytes)
-        scan.observe(prev.view_of(), cur.view_of(), allowed_repeats)
+        scan.observe(prev.view_of(), cur.view_of(), allowed_repeats, recording_repeats)
         std.mem.swap(mut prev, mut cur)
     }
     if cancelled {
@@ -174,7 +197,7 @@ priv fn frame_mad(a: [u8], b: [u8]) -> f64 {
 }
 
 /// Verifies an exported video against every requested invariant. Refuses to report success on mismatch.
-pub fn verify_exported_clip(path: str, expected_frames: u64, expected_width: u64, expected_height: u64, expected_fps: f64, expect_audio: bool, expected_trc: str, allowed_repeats: [bool], report: (u64, u64) -> bool) -> ExportVerification needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
+pub fn verify_exported_clip(path: str, expected_frames: u64, expected_width: u64, expected_height: u64, expected_fps: f64, expect_audio: bool, expected_trc: str, allowed_repeats: [bool], recording_repeats: [bool], report: (u64, u64) -> bool) -> ExportVerification needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
     let probe = probe_flat_video(path, false)?
     let video_opt: Option<QcStream> = .None
     let audio_opt: Option<QcStream> = .None
@@ -183,7 +206,7 @@ pub fn verify_exported_clip(path: str, expected_frames: u64, expected_width: u64
         if s.codec_type == "audio" && audio_opt is .None { audio_opt = .Some(s.clone()) }
     }
     let video = video_opt ?? fail fault("post-export verification failed: $path contains no video stream")
-    let scan = scan_export(path, allowed_repeats, expected_frames, expected_frames, report)?
+    let scan = scan_export(path, allowed_repeats, recording_repeats, expected_frames, expected_frames, report)?
     let actual_frames = scan.count
     let fps = match parse_frame_rate(video.r_frame_rate) { .Some(r) => r.per_second(), .None => expected_fps }
     let vid_dur = std.num.parse_f64(video.duration) ?? (std.num.parse_f64(probe.format.duration) ?? (actual_frames.to_f64() / fps.max(1.0)))
@@ -215,7 +238,7 @@ pub fn verify_exported_clip(path: str, expected_frames: u64, expected_width: u64
         errors.push("colour transfer tag is `${video.color_transfer}`, expected `$expected_trc`")
     }
     if scan.unexpected > 0 {
-        errors.push("${scan.unexpected} unexpected repeated/near-identical frame(s) detected (first at frame ${scan.first_bad ?? 0})")
+        errors.push("${scan.unexpected} frame(s) repeat the one before them, which the shot does not allow (first at frame ${scan.first_bad ?? 0})")
     }
     if !errors.is_empty() {
         fail fault("post-export verification failed for $path: ${std.text.join(errors, "; ")}")
